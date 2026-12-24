@@ -1,0 +1,82 @@
+# promtool test rules rules.test.yml
+rule_files: [rules.yml]
+evaluation_interval: 5s
+
+tests:
+  - name: 10% errors fire HighErrorRate, but only after 30s
+    interval: 5s
+    input_series:
+      - { series: 'http_requests_total{service="a",status="200"}', values: "0+90x60" }
+      - { series: 'http_requests_total{service="a",status="503"}', values: "0+10x60" }
+    alert_rule_test:
+      - { eval_time: 20s, alertname: HighErrorRate, exp_alerts: [] }
+      - eval_time: 2m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: { service: a, severity: critical }
+            exp_annotations:
+              summary: a is failing 10% of requests
+              runbook: docs/runbook.md#higherrorrate
+
+  - name: 2% errors stay under the threshold
+    interval: 5s
+    input_series:
+      - { series: 'http_requests_total{service="a",status="200"}', values: "0+98x60" }
+      - { series: 'http_requests_total{service="a",status="503"}', values: "0+2x60" }
+    alert_rule_test:
+      - { eval_time: 4m, alertname: HighErrorRate, exp_alerts: [] }
+
+  - name: 4xx responses are not server errors
+    interval: 5s
+    input_series:
+      - { series: 'http_requests_total{service="a",status="400"}', values: "0+100x60" }
+    alert_rule_test:
+      - { eval_time: 4m, alertname: HighErrorRate, exp_alerts: [] }
+    promql_expr_test:
+      - expr: service:http_errors:ratio_rate1m
+        eval_time: 4m
+        exp_samples: [{ labels: 'service:http_errors:ratio_rate1m{service="a"}', value: 0 }]
+
+  - name: slow requests fire HighLatencyP99
+    interval: 5s
+    input_series:
+      - { series: 'http_requests_total{service="a",status="200"}', values: "0+100x60" }
+      - { series: 'http_request_duration_seconds_bucket{service="a",le="0.5"}', values: "0+0x60" }
+      - { series: 'http_request_duration_seconds_bucket{service="a",le="1"}', values: "0+100x60" }
+      - { series: 'http_request_duration_seconds_bucket{service="a",le="+Inf"}', values: "0+100x60" }
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: HighLatencyP99
+        exp_alerts:
+          - exp_labels: { service: a, severity: warning }
+            exp_annotations:
+              summary: a p99 latency is 995ms
+              runbook: docs/runbook.md#highlatencyp99
+
+  - name: a failing probe fires ServiceDown, a single blip does not
+    interval: 5s
+    input_series:
+      - { series: 'probe_success{job="uptime",service="a"}', values: "1x5 0x30" }
+      - { series: 'probe_success{job="uptime",service="b"}', values: "1x5 0 1x30" }
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: { job: uptime, service: a, severity: critical }
+            exp_annotations:
+              summary: a is failing its uptime probe
+              runbook: docs/runbook.md#servicedown
+
+  - name: a sustained 10% error rate fires ErrorBudgetBurn
+    interval: 1m
+    input_series:
+      - { series: 'http_requests_total{service="a",status="200"}', values: "0+90x90" }
+      - { series: 'http_requests_total{service="a",status="503"}', values: "0+10x90" }
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: ErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: { service: a, severity: critical }
+            exp_annotations:
+              summary: a would spend its 30-day error budget in about 2 days
+              runbook: docs/runbook.md#errorbudgetburn

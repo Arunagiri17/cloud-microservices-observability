@@ -1,0 +1,7 @@
+# Sends alerts to Slack as well as to alert-sink. Put the webhook URL in
+# secrets/slack_webhook_url (git ignores it), then run:
+#   docker compose -f docker-compose.yml -f docker-compose.slack.yml up -d
+services:
+  alertmanager:
+    command: ["--config.file=/etc/alertmanager/alertmanager.slack.yml", "--storage.path=/alertmanager"]
+    volumes: ["./secrets/slack_webhook_url:/run/secrets/slack_webhook_url:ro"]

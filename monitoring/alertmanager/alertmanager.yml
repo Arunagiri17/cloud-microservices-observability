@@ -1,0 +1,16 @@
+route:
+  receiver: sink
+  group_by: [service]
+  group_wait: 5s
+  group_interval: 10s
+  repeat_interval: 4h
+
+# order-service fails when payment-service does. Notify for the cause only.
+inhibit_rules:
+  - source_matchers: ['alertname=~"HighErrorRate|HighLatencyP99|ErrorBudgetBurn|ServiceDown"', 'service="payment-service"']
+    target_matchers: ['alertname=~"HighErrorRate|HighLatencyP99|ErrorBudgetBurn"', 'service="order-service"']
+
+receivers:
+  - name: sink
+    webhook_configs:
+      - { url: "http://alert-sink:8000/", send_resolved: true }

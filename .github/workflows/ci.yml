@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  service-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [payment-service, order-service]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --target test -t test services/${{ matrix.service }}
+      - run: docker run --rm test
+
+  configs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - name: Alert rules
+        run: >
+          docker run --rm -v "$PWD/monitoring/prometheus:/w" -w /w --entrypoint sh prom/prometheus:v3.17.0
+          -c 'promtool check config --syntax-only prometheus.yml && promtool check rules rules.yml && promtool test rules rules.test.yml'
+      - name: Alertmanager
+        run: >
+          docker run --rm -v "$PWD/monitoring/alertmanager:/w" --entrypoint amtool prom/alertmanager:v0.35.1
+          check-config /w/alertmanager.yml /w/alertmanager.slack.yml
+
+  drill:
+    runs-on: ubuntu-latest
+    needs: [service-tests, configs]
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [errors, latency]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build --wait --wait-timeout 180
+      - run: python3 scripts/incident_drill.py ${{ matrix.scenario }}
+      - if: failure()
+        run: docker compose ps && docker compose logs --tail 40

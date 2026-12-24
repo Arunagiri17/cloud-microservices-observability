@@ -1,0 +1,133 @@
+name: observability
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "2" }
+
+# Every port is bound to 127.0.0.1, so nothing is reachable from the network.
+services:
+  payment-service:
+    build: { context: services/payment-service, target: runtime }
+    <<: *logging
+    environment:
+      OTEL_SERVICE_NAME: payment-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      ENABLE_FAULT_INJECTION: "true"
+    ports: ["127.0.0.1:8001:8000"]
+    mem_limit: 256m
+
+  order-service:
+    build: { context: services/order-service, target: runtime }
+    <<: *logging
+    environment:
+      OTEL_SERVICE_NAME: order-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      PAYMENT_URL: http://payment-service:8000
+    ports: ["127.0.0.1:8002:8000"]
+    mem_limit: 256m
+    depends_on:
+      payment-service: { condition: service_healthy }
+
+  # Stands in for Slack: records each notification and when it arrived.
+  alert-sink:
+    image: python:3.13-slim
+    <<: *logging
+    command: ["python", "-u", "/srv/sink.py"]
+    user: "10001"
+    volumes: ["./services/alert-sink/sink.py:/srv/sink.py:ro"]
+    ports: ["127.0.0.1:8003:8000"]
+    mem_limit: 64m
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    <<: *logging
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    mem_limit: 512m
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    <<: *logging
+    volumes: ["./monitoring/alertmanager:/etc/alertmanager:ro"]
+    ports: ["127.0.0.1:9093:9093"]
+    mem_limit: 128m
+
+  blackbox:
+    image: prom/blackbox-exporter:v0.30.0
+    <<: *logging
+    volumes: ["./monitoring/blackbox/blackbox.yml:/etc/blackbox_exporter/config.yml:ro"]
+    mem_limit: 64m
+
+  node-exporter:
+    image: prom/node-exporter:v1.13.1
+    <<: *logging
+    command: ["--path.rootfs=/host"]
+    volumes: ["/:/host:ro"]
+    mem_limit: 64m
+
+  loki:
+    image: grafana/loki:3.7.11
+    <<: *logging
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./monitoring/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    ports: ["127.0.0.1:3100:3100"]
+    mem_limit: 512m
+
+  # Reads container logs through the Docker socket. That socket gives root-level
+  # control of Docker, so this approach is for local use only.
+  alloy:
+    image: grafana/alloy:v1.23.0
+    <<: *logging
+    command: ["run", "--storage.path=/var/lib/alloy/data", "--server.http.listen-addr=0.0.0.0:12345", "/etc/alloy/config.alloy"]
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    mem_limit: 512m
+    depends_on: [loki]
+
+  # 2.21 removed the /api endpoints that Grafana's Jaeger plugin (13.0.9) calls.
+  jaeger:
+    image: jaegertracing/jaeger:2.20.0
+    <<: *logging
+    ports: ["127.0.0.1:16686:16686"]
+    mem_limit: 512m
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    <<: *logging
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/golden-signals.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    mem_limit: 512m
+    depends_on: [prometheus, loki, jaeger]
+
+  # docker compose --profile load up k6
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [load]
+    command: ["run", "/load/orders.js"]
+    environment: { BASE_URL: "http://order-service:8000" }
+    volumes: ["./load:/load:ro"]
+    depends_on: [order-service]
+
+volumes:
+  prometheus-data:
+  loki-data:
+  grafana-data:

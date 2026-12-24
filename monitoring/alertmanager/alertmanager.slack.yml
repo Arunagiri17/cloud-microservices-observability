@@ -1,0 +1,21 @@
+route:
+  receiver: slack-and-sink
+  group_by: [service]
+  group_wait: 5s
+  group_interval: 10s
+  repeat_interval: 4h
+
+# order-service fails when payment-service does. Notify for the cause only.
+inhibit_rules:
+  - source_matchers: ['alertname=~"HighErrorRate|HighLatencyP99|ErrorBudgetBurn|ServiceDown"', 'service="payment-service"']
+    target_matchers: ['alertname=~"HighErrorRate|HighLatencyP99|ErrorBudgetBurn"', 'service="order-service"']
+
+receivers:
+  - name: slack-and-sink
+    webhook_configs:
+      - { url: "http://alert-sink:8000/", send_resolved: true }
+    slack_configs:
+      - api_url_file: /run/secrets/slack_webhook_url
+        send_resolved: true
+        title: '[{{ .Status | toUpper }}] {{ .CommonLabels.service }}'
+        text: "{{ range .Alerts }}{{ .Labels.severity }}: {{ .Annotations.summary }} ({{ .Annotations.runbook }})\n{{ end }}"
